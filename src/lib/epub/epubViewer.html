@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AllBooks Reader</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%; height: 100%;
+      overflow: hidden;
+      background: transparent;
+    }
+    #viewer {
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      overflow: hidden;
+    }
+    #viewer iframe {
+      border: none !important;
+    }
+    .highlight-yellow  { background: rgba(255,235,59,0.5); }
+    .highlight-green   { background: rgba(76,175,80,0.4); }
+    .highlight-blue    { background: rgba(33,150,243,0.4); }
+    .highlight-pink    { background: rgba(233,30,99,0.4); }
+    .epub-container { position: relative; }
+    #loading {
+      position: fixed; inset: 0;
+      display: flex; align-items: center; justify-content: center;
+      background: var(--bg, #F7F3EE);
+      font-family: sans-serif; font-size: 16px; color: #666;
+    }
+  </style>
+</head>
+<body>
+<div id="loading">Loading book…</div>
+<div id="viewer"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js"></script>
+<script>
+(function () {
+  var book, rendition;
+  var state = {
+    bgColor: '#F7F3EE',
+    textColor: '#2C2C2C',
+    fontSize: 18,
+    fontFamily: 'Georgia, serif',
+    lineHeight: 1.6,
+    margin: 24,
+    scrollMode: 'paginated',
+    highlights: [],
+  };
+
+  function postToRN(type, payload) {
+    try {
+      window.ReactNativeWebView.postMessage(JSON.stringify({ type, payload }));
+    } catch(e) {}
+  }
+
+  function applyTheme() {
+    if (!rendition) return;
+    rendition.themes.default({
+      body: {
+        background: state.bgColor + ' !important',
+        color: state.textColor + ' !important',
+        'font-size': state.fontSize + 'px !important',
+        'font-family': state.fontFamily + ' !important',
+        'line-height': state.lineHeight + ' !important',
+        'padding': '0 ' + state.margin + 'px !important',
+        '-webkit-font-smoothing': 'antialiased',
+      },
+      'p, div, span, h1, h2, h3, h4, h5, h6': {
+        color: state.textColor + ' !important',
+      },
+      a: { color: '#4A6FA5 !important' },
+      '.highlight-yellow': { background: 'rgba(255,235,59,0.5)' },
+      '.highlight-green':  { background: 'rgba(76,175,80,0.4)' },
+      '.highlight-blue':   { background: 'rgba(33,150,243,0.4)' },
+      '.highlight-pink':   { background: 'rgba(233,30,99,0.4)' },
+    });
+  }
+
+  function applyHighlights() {
+    if (!rendition) return;
+    state.highlights.forEach(function(h) {
+      try {
+        rendition.annotations.add('highlight', h.cfi, {}, null, 'highlight-' + h.color);
+      } catch(e) {}
+    });
+  }
+
+  function openBook(base64, startCfi) {
+    if (book) book.destroy();
+    var binary = atob(base64);
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    var blob = new Blob([bytes], { type: 'application/epub+zip' });
+    var url = URL.createObjectURL(blob);
+
+    book = ePub(url);
+    var opts = {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    };
+    if (state.scrollMode === 'scrolled') {
+      opts.flow = 'scrolled';
+      opts.manager = 'continuous';
+    } else {
+      opts.flow = 'paginated';
+      opts.spread = 'none';
+    }
+    rendition = book.renderTo('viewer', opts);
+    applyTheme();
+
+    rendition.display(startCfi || undefined).then(function() {
+      document.getElementById('loading').style.display = 'none';
+      reportPosition();
+    });
+
+    book.loaded.navigation.then(function(nav) {
+      var toc = serializeToc(nav.toc);
+      postToRN('TOC', { toc: toc });
+    });
+
+    book.ready.then(function() {
+      book.locations.generate(1024).then(function() {
+        postToRN('LOCATIONS_READY', {});
+      });
+      applyHighlights();
+    });
+
+    rendition.on('relocated', function(loc) {
+      reportPosition(loc);
+    });
+
+    rendition.on('selected', function(cfiRange, contents) {
+      var text = contents.window.getSelection().toString().trim();
+      if (text) {
+        postToRN('SELECTION', { cfi: cfiRange, text: text });
+      }
+    });
+
+    rendition.on('displayed', function() {
+      applyTheme();
+    });
+  }
+
+  function reportPosition(loc) {
+    if (!book || !rendition) return;
+    var location = loc || rendition.currentLocation();
+    if (!location || !location.start) return;
+    var percentage = book.locations.percentageFromCfi(location.start.cfi) || 0;
+    var chapter = '';
+    if (location.start.index !== undefined) {
+      var spineItem = book.spine.get(location.start.index);
+      if (spineItem) chapter = spineItem.href;
+    }
+    postToRN('POSITION', {
+      cfi: location.start.cfi,
+      chapter: chapter,
+      percentage: Math.round(percentage * 1000) / 10,
+    });
+  }
+
+  function serializeToc(items, level) {
+    level = level || 0;
+    return (items || []).map(function(item) {
+      return {
+        id: item.id,
+        label: item.label.trim(),
+        href: item.href,
+        level: level,
+        children: item.subitems ? serializeToc(item.subitems, level + 1) : [],
+      };
+    });
+  }
+
+  // ── Message handler from React Native ────────────────────────────────────
+  window.addEventListener('message', handleMessage);
+  document.addEventListener('message', handleMessage); // Android
+
+  function handleMessage(event) {
+    var msg;
+    try { msg = JSON.parse(event.data); } catch(e) { return; }
+
+    switch (msg.type) {
+      case 'OPEN_BOOK':
+        openBook(msg.payload.base64, msg.payload.cfi);
+        break;
+      case 'NAVIGATE':
+        if (rendition) {
+          if (msg.payload.cfi) rendition.display(msg.payload.cfi);
+          else if (msg.payload.href) rendition.display(msg.payload.href);
+          else if (msg.payload.delta === 1) rendition.next();
+          else if (msg.payload.delta === -1) rendition.prev();
+        }
+        break;
+      case 'UPDATE_SETTINGS':
+        Object.assign(state, msg.payload);
+        applyTheme();
+        break;
+      case 'ADD_HIGHLIGHT':
+        if (rendition) {
+          try {
+            rendition.annotations.add(
+              'highlight',
+              msg.payload.cfi,
+              {},
+              null,
+              'highlight-' + msg.payload.color
+            );
+            state.highlights.push(msg.payload);
+          } catch(e) {}
+        }
+        break;
+      case 'REMOVE_HIGHLIGHT':
+        if (rendition) {
+          try {
+            rendition.annotations.remove(msg.payload.cfi, 'highlight');
+            state.highlights = state.highlights.filter(function(h) { return h.cfi !== msg.payload.cfi; });
+          } catch(e) {}
+        }
+        break;
+      case 'LOAD_HIGHLIGHTS':
+        state.highlights = msg.payload.highlights || [];
+        applyHighlights();
+        break;
+      case 'SEARCH':
+        if (book) {
+          book.spine.spineItems.reduce(function(p, item) {
+            return p.then(item.load.bind(item, book.load.bind(book)))
+              .then(item.find.bind(item, msg.payload.query))
+              .finally(item.unload.bind(item));
+          }, Promise.resolve()).then(function(results) {
+            postToRN('SEARCH_RESULTS', { results: results || [] });
+          });
+        }
+        break;
+      case 'GET_POSITION':
+        reportPosition();
+        break;
+    }
+  }
+
+  // Keyboard / gesture navigation
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      if (rendition) rendition.next();
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      if (rendition) rendition.prev();
+    }
+  });
+
+  postToRN('READY', {});
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+node_modules/
+.expo/
+dist/
+web-build/
+.env
+*.local
+
+# Android
+android/
+*.apk
+*.aab
+
+# iOS
+ios/
+*.ipa
+*.xcworkspace
+
+# Misc
+.DS_Store
+*.log
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# Generated
+*.generated.ts
