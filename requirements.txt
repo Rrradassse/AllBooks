@@ -1,0 +1,4 @@
+requests>=2.31
+ephem>=4.1
+matplotlib>=3.7
+timezonefinder>=6.2
